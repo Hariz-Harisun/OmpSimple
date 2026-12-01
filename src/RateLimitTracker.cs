@@ -11,6 +11,7 @@ public sealed record DistributorRateInfo(
 public sealed class DistributorRateTracker
 {
     private const int DisplayBarWidth = 20;
+    private static readonly object FileSaveGate = new();
     private readonly string _statePath;
     private readonly Dictionary<string, RateState> _states;
     private readonly object _stateGate = new();
@@ -77,7 +78,10 @@ public sealed class DistributorRateTracker
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        File.WriteAllText(_statePath, JsonSerializer.Serialize(_states, new JsonSerializerOptions { WriteIndented = true }));
+        lock (FileSaveGate)
+        {
+            File.WriteAllText(_statePath, JsonSerializer.Serialize(_states, new JsonSerializerOptions { WriteIndented = true }));
+        }
     }
 
     private static Dictionary<string, RateState> Load(string statePath)

@@ -10,3 +10,5 @@
 *.log
 tests/bin/
 tests/obj/
+/state/
+/logs/

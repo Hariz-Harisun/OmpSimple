@@ -11,13 +11,56 @@
    AccountId=your_account_id
    MouserApiKey=your_mouser_api_key
    Element14ApiKey=your_element14_api_key
-   Element14StoreId=my.element14.com
+   Element14StoreId=www.newark.com
+   Element14Currency=USD
    ```
    (AccountId, MouserApiKey, and Element14ApiKey can be empty when unused.)
 
 2. Copy `src/Credentials.example.cs` to `src/Credentials.cs` (already in .gitignore — never commit real keys).
 
-3. Place `.xlsx` files in `input/` folder.
+3. Configure the email receiver password as a user secret:
+   ```bash
+   dotnet user-secrets set "EmailReceiver:Password" "your-gmail-app-password"
+   ```
+   Use a Gmail App Password, not the normal Gmail password. Configure the mailbox folder and sender allowlist in `appsettings.json`.
+
+4. Place `.xlsx` files in `input/` folder, or receive them from email.
+
+## Email Receiving
+
+The same OmpSimple application can read unread `.xlsx` attachments from the configured Gmail IMAP folder, validate them, and deliver accepted workbooks atomically into the repository `input/` folder.
+
+Probe without downloading:
+
+```bash
+dotnet run -- --probe-mailbox
+```
+
+Receive once:
+
+```bash
+dotnet run -- --receive-email --once
+```
+
+Run the complete flow from email receive to the manual processing menu:
+
+```text
+RunOmpSimple.bat
+```
+
+Email behavior:
+
+- Reads only unread messages from the configured folder and allowed senders.
+- Downloads only `.xlsx` attachments.
+- Validates ZIP/XLSX structure, required sheets, 22 columns, and file size.
+- Writes through a staging file and atomic `.part` rename.
+- Keeps SHA-256 state for duplicate detection.
+- Moves invalid files to `state/email/fail/` with a reason file.
+- Marks a message read only after its attachments are handled.
+- Keeps failed-download messages unread for retry.
+- Stores mailbox password outside the repository using .NET user secrets.
+
+`appsettings.json` contains non-secret mailbox routing only. Do not commit passwords, app passwords, API keys, input workbooks, output workbooks, `state/`, or `logs/`.
 
 ## Run
 

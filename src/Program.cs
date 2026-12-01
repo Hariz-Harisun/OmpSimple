@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using OmpSimple.Email;
 using OmpSimple.Models;
 
 namespace OmpSimple;
@@ -24,14 +26,23 @@ class Program
     """;
 
     private static int ScreenStartRow;
+    private static string InputFolder => Path.Combine(Environment.CurrentDirectory, "input");
+    private static string OutputFolder => Path.Combine(Environment.CurrentDirectory, "output");
+    private static string LogsFolder => Path.Combine(Environment.CurrentDirectory, "logs");
 
-    static async Task Main()
+    static async Task Main(string[] args)
     {
+        if (args.Contains("--probe-mailbox", StringComparer.Ordinal) || args.Contains("--receive-email", StringComparer.Ordinal))
+        {
+            await RunEmailModeAsync(args);
+            return;
+        }
+
         Console.WriteLine(Banner);
-        ScreenStartRow = Console.CursorTop + 1;
-        Directory.CreateDirectory("input");
-        Directory.CreateDirectory("output");
-        Directory.CreateDirectory("logs");
+        ScreenStartRow = SafeCursorTop() + 1;
+        Directory.CreateDirectory(InputFolder);
+        Directory.CreateDirectory(OutputFolder);
+        Directory.CreateDirectory(LogsFolder);
 
         var rateTracker = DistributorRateTracker.CreateDefault();
         while (true)
@@ -57,13 +68,20 @@ class Program
         ClearScreenBelowHeader();
     }
 
+    private static int SafeCursorTop()
+    {
+        try { return Console.CursorTop; }
+        catch (IOException) { return 0; }
+        catch (ArgumentOutOfRangeException) { return 0; }
+    }
+
     private static void ClearScreenBelowHeader()
     {
         try
         {
             Console.Clear();
             Console.WriteLine(Banner);
-            ScreenStartRow = Console.CursorTop + 1;
+            ScreenStartRow = SafeCursorTop() + 1;
         }
         catch (IOException)
         {
@@ -77,7 +95,7 @@ class Program
 
     private static async Task ProcessDistributorAsync(string distributor, DistributorRateTracker rateTracker)
     {
-        var inputFiles = Directory.GetFiles("input", "*.xlsx");
+        var inputFiles = Directory.GetFiles(InputFolder, "*.xlsx");
         if (inputFiles.Length == 0)
         {
             Console.WriteLine("No .xlsx files in input/");
@@ -95,7 +113,7 @@ class Program
         bool anyRateLimitOrAuthFailure = false;
         string? lastRateLimitLimit = null;
         string? lastRateLimitRemaining = null;
-        var failureLogPath = Path.Combine("logs", $"api-failures-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var failureLogPath = Path.Combine(LogsFolder, $"api-failures-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 
         async Task LogApiFailureAsync(string mpn, SupplierSearchResult result)
         {
@@ -220,8 +238,8 @@ class Program
             var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var baseName = Path.GetFileNameWithoutExtension(file);
             var outputName = $"{baseName}_{timestamp}-{supplierName}";
-            var jsonPath = Path.Combine("output", $"{outputName}.json");
-            var xlsxPath = Path.Combine("output", $"{outputName}.xlsx");
+            var jsonPath = Path.Combine(OutputFolder, $"{outputName}.json");
+            var xlsxPath = Path.Combine(OutputFolder, $"{outputName}.xlsx");
 
             // Save JSON first
             var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
@@ -310,7 +328,7 @@ class Program
 
     private static async Task RunLowestPriceSelectionAsync(DistributorRateTracker rateTracker)
     {
-        var inputFile = Directory.GetFiles("input", "*.xlsx")
+        var inputFile = Directory.GetFiles(InputFolder, "*.xlsx")
             .OrderByDescending(File.GetLastWriteTime)
             .FirstOrDefault();
         if (inputFile == null)
@@ -352,9 +370,45 @@ class Program
         var lowestRows = LowestPriceSelector.Select(distributorRows);
         var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var baseName = Path.GetFileNameWithoutExtension(inputFile);
-        var outputPath = Path.Combine("output", $"{baseName}_lowest_price_{timestamp}.xlsx");
+        var outputPath = Path.Combine(OutputFolder, $"{baseName}_lowest_price_{timestamp}.xlsx");
         ExcelProcessor.WriteLowestPrice(inputFile, outputPath, lowestRows);
         Console.WriteLine($"Lowest price Excel saved: {outputPath}");
+    }
+
+    private static async Task RunEmailModeAsync(string[] args)
+    {
+        var configuration = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+            .AddUserSecrets(typeof(Program).Assembly, optional: true)
+            .Build();
+        var options = configuration.GetSection("EmailReceiver").Get<EmailReceiverOptions>() ?? new EmailReceiverOptions();
+        options.Password = configuration["EmailReceiver:Password"];
+        options.ResolvePaths(Environment.CurrentDirectory);
+        options.Validate();
+
+        if (args.Contains("--probe-mailbox", StringComparer.Ordinal))
+        {
+            await using var mailbox = new MailKitMailbox(options);
+            await mailbox.ConnectAsync(CancellationToken.None);
+            try
+            {
+                var messages = await mailbox.GetUnreadAsync(CancellationToken.None);
+                var allowed = messages.Where(message => options.SenderAllowlist.Contains(message.Sender, StringComparer.OrdinalIgnoreCase)).ToList();
+                Console.WriteLine($"Mailbox unread {messages.Count}; matching sender {allowed.Count}");
+                foreach (var message in allowed)
+                    foreach (var attachment in message.Attachments.Where(attachment => string.Equals(Path.GetExtension(attachment.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase)))
+                        Console.WriteLine($"Mailbox attachment {attachment.FileName} from {message.Sender}");
+            }
+            finally { await mailbox.DisconnectAsync(CancellationToken.None); }
+            return;
+        }
+
+        using var shutdown = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; shutdown.Cancel(); };
+        var service = new EmailReceiverService(options);
+        if (args.Contains("--once", StringComparer.Ordinal)) await service.RunOnceAsync(shutdown.Token);
+        else await service.RunAsync(shutdown.Token);
     }
 
     private static async Task<List<OutputRow>> QueryDistributorAsync(

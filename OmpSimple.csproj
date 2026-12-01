@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>omp-simple</UserSecretsId>
     <Nullable>enable</Nullable>
     <RootNamespace>OmpSimple</RootNamespace>
     <AssemblyName>OmpSimple</AssemblyName>
@@ -12,12 +13,18 @@
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="MailKit" Version="4.16.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="src/Credentials.example.cs" />
     <Compile Remove="tests/**/*.cs" />
     <None Include="src/Credentials.example.cs" />
+    <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="input\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
