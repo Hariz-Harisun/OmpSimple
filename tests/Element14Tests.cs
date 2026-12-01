@@ -94,6 +94,23 @@ public class Element14Tests
     }
 
     [Fact]
+    public async Task Client_UsesConfiguredCurrencyWhenStoreOmitsCurrency()
+    {
+        var handler = new CapturingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {"manufacturerPartNumberSearchReturn":{"products":[{"brandName":"TI","translatedManufacturerPartNumber":"LM358P","inv":7,"prices":[{"from":1,"to":9,"cost":1.2}],"stock":{"leastLeadTime":8}}]}}
+            """)
+        });
+        using var http = new HttpClient(handler);
+        using var client = new Element14Client(http, "test-key", "www.newark.com", currency: "USD");
+
+        var result = await client.SearchAsync("LM358P");
+
+        Assert.Equal("USD", result.Response!.Products[0].Currency);
+    }
+
+    [Fact]
     public void QueryBuilder_ConvertsCapacitorSpecToElement14KeywordSearch()
     {
         var term = Element14Query.Build("SMT;SMD0603;2u2;+10%;-10%;10V;X5R");

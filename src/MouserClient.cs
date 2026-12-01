@@ -249,7 +249,7 @@ public static class DistributorFactory
         {
             "1" => ("DigiKey", new DigiKeyDistributorClient(http, rateTracker)),
             "2" => ("Mouser", new MouserClient(http, Credentials.MouserApiKey, rateTracker)),
-            "3" => ("Element14", new Element14Client(http, Credentials.Element14ApiKey, Credentials.Element14StoreId, rateTracker)),
+            "3" => ("Element14", new Element14Client(http, Credentials.Element14ApiKey, Credentials.Element14StoreId, rateTracker, Credentials.Element14Currency)),
             _ => throw new ArgumentException("Choose 1 for DigiKey, 2 for Mouser, or 3 for Element14.", nameof(choice))
         };
     }

@@ -11,6 +11,7 @@ public sealed class Element14Client : IDisposable, IDistributorClient
     private readonly DistributorRateTracker _rateTracker;
     private readonly string _apiKey;
     private readonly string _storeId;
+    private readonly string _currency;
     private readonly SemaphoreSlim _rateLimitGate = new(1, 1);
     private DateTimeOffset _lastCall = DateTimeOffset.MinValue;
 
@@ -18,11 +19,13 @@ public sealed class Element14Client : IDisposable, IDistributorClient
         HttpClient http,
         string apiKey,
         string storeId = "my.element14.com",
-        DistributorRateTracker? rateTracker = null)
+        DistributorRateTracker? rateTracker = null,
+        string currency = "USD")
     {
         _http = http;
         _apiKey = apiKey;
         _storeId = string.IsNullOrWhiteSpace(storeId) ? "my.element14.com" : storeId;
+        _currency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
         _rateTracker = rateTracker ?? DistributorRateTracker.CreateDefault();
         _http.BaseAddress = new Uri("https://api.element14.com/");
     }
@@ -44,7 +47,9 @@ public sealed class Element14Client : IDisposable, IDistributorClient
                 return new SupplierSearchResult(null, statusCode, null, null, responseBody);
 
             var searchReturn = payload?.ManufacturerPartNumberSearchReturn ?? payload?.KeywordSearchReturn;
-            var currency = searchReturn?.Currency ?? "MYR";
+            var currency = string.IsNullOrWhiteSpace(searchReturn?.Currency)
+                ? _currency
+                : searchReturn.Currency;
             var sourceProducts = searchReturn?.Products ?? [];
             var selectedProduct = keywordSearch ? Element14Query.SelectExact(sourceProducts, mpn) : null;
             var products = keywordSearch

@@ -11,5 +11,6 @@ public static class Credentials
     public const string AccountId = "YOUR_ACCOUNT_ID"; // Can be empty string if not used
     public const string MouserApiKey = "YOUR_MOUSER_API_KEY";
     public const string Element14ApiKey = "YOUR_ELEMENT14_API_KEY";
-    public const string Element14StoreId = "my.element14.com";
+    public const string Element14StoreId = "www.newark.com";
+    public const string Element14Currency = "USD";
 }
