@@ -9,12 +9,14 @@ public sealed class EmailReceiverService
     private readonly EmailReceiverOptions _options;
     private readonly BomFileValidator _validator = new();
     private readonly ProcessedStore _processed;
+    private readonly EmailJobStore _jobs;
     private readonly Action<string> _log;
 
     public EmailReceiverService(EmailReceiverOptions options, Action<string>? log = null)
     {
         _options = options;
         _processed = new ProcessedStore(options.ProcessedPath);
+        _jobs = new EmailJobStore(options.JobsPath);
         _log = log ?? Console.WriteLine;
     }
 
@@ -43,7 +45,7 @@ public sealed class EmailReceiverService
                         await using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                             await mailbox.DownloadAsync(message, attachment, output, cancellationToken);
                         var hash = await FileHasher.Sha256Async(staging, cancellationToken);
-                        if (_processed.Contains(hash) && await FindInputFileByHashAsync(hash, cancellationToken) is not null)
+                        if (_processed.Contains(hash) || _jobs.ContainsHash(hash))
                         {
                             _log($"duplicate {attachment.FileName} from {message.Sender}");
                             File.Delete(staging); counts.Duplicates++; continue;
@@ -59,7 +61,16 @@ public sealed class EmailReceiverService
                         await using (var source = new FileStream(staging, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true))
                         await using (var target = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                             await source.CopyToAsync(target, cancellationToken);
-                        File.Move(temporary, destination); File.Delete(staging); _processed.Add(hash); counts.Accepted++;
+                        File.Move(temporary, destination); File.Delete(staging); _processed.Add(hash);
+                        _jobs.Add(new EmailJob(
+                            destination,
+                            hash,
+                            message.Sender,
+                            message.MessageId,
+                            message.Subject,
+                            attachment.FileName,
+                            DateTimeOffset.UtcNow));
+                        counts.Accepted++;
                         _log($"accepted {attachment.FileName} to {destination}");
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

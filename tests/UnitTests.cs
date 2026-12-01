@@ -5,6 +5,47 @@ using Xunit;
 
 namespace OmpSimple.Tests;
 
+public class EmailJobStoreTests
+{
+    [Fact]
+    public void JobStore_PersistsResultAndSentState()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "OmpSimpleEmailJob_" + Guid.NewGuid());
+        var path = Path.Combine(directory, "jobs.json");
+        try
+        {
+            var store = new OmpSimple.Email.EmailJobStore(path);
+            var job = new OmpSimple.Email.EmailJob(
+                Path.Combine(directory, "input.xlsx"),
+                "HASH",
+                "sender@example.com",
+                "<message@example.com>",
+                "Quote",
+                "input.xlsx",
+                DateTimeOffset.UtcNow);
+
+            store.Add(job);
+            var state = store.FindByInputPath(job.InputPath);
+            Assert.NotNull(state);
+            Assert.Empty(store.Pending);
+
+            store.SetResult(state!, Path.Combine(directory, "result.xlsx"));
+            Assert.Single(store.Pending);
+
+            store.MarkSent(state!);
+            Assert.Empty(store.Pending);
+
+            var reloaded = new OmpSimple.Email.EmailJobStore(path);
+            Assert.Empty(reloaded.Pending);
+            Assert.True(reloaded.ContainsHash("HASH"));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+}
+
 public class LowestPriceSelectorTests
 {
     [Fact]

@@ -58,9 +58,24 @@ Email behavior:
 - Moves invalid files to `state/email/fail/` with a reason file.
 - Marks a message read only after its attachments are handled.
 - Keeps failed-download messages unread for retry.
-- Stores mailbox password outside the repository using .NET user secrets.
+- Stores mailbox and SMTP passwords outside the repository using .NET user secrets.
+- Records accepted email jobs in `state/email-jobs.json`.
+- Attaches the generated result workbook and replies to the original sender after successful processing.
+- Uses SMTP retry state; a job is marked sent only after SMTP succeeds.
 
-`appsettings.json` contains non-secret mailbox routing only. Do not commit passwords, app passwords, API keys, input workbooks, output workbooks, `state/`, or `logs/`.
+Set the SMTP secret:
+
+```bash
+dotnet user-secrets set "EmailResultSender:Password" "your-gmail-app-password"
+```
+
+Retry pending result emails manually:
+
+```bash
+dotnet run -- --send-results
+```
+
+`appsettings.json` contains non-secret mailbox/SMTP routing only. Do not commit passwords, app passwords, API keys, input workbooks, output workbooks, `state/`, or `logs/`.
 
 ## Run
 

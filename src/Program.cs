@@ -32,7 +32,7 @@ class Program
 
     static async Task Main(string[] args)
     {
-        if (args.Contains("--probe-mailbox", StringComparer.Ordinal) || args.Contains("--receive-email", StringComparer.Ordinal))
+        if (args.Contains("--probe-mailbox", StringComparer.Ordinal) || args.Contains("--receive-email", StringComparer.Ordinal) || args.Contains("--send-results", StringComparer.Ordinal))
         {
             await RunEmailModeAsync(args);
             return;
@@ -248,11 +248,13 @@ class Program
 
             // Save Excel
             ExcelProcessor.WriteOutput(file, xlsxPath, outputRows);
-            Console.WriteLine($"  Excel saved: {xlsxPath}");
 
             // Verify both exist then delete input (only if no rate limit/auth failure)
             if (File.Exists(jsonPath) && File.Exists(xlsxPath))
             {
+                RecordEmailResult(file, xlsxPath);
+                await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
+
                 if (anyRateLimitOrAuthFailure)
                 {
                     Console.WriteLine($"  Input NOT deleted (rate limit or auth failure occurred)");
@@ -372,10 +374,12 @@ class Program
         var baseName = Path.GetFileNameWithoutExtension(inputFile);
         var outputPath = Path.Combine(OutputFolder, $"{baseName}_lowest_price_{timestamp}.xlsx");
         ExcelProcessor.WriteLowestPrice(inputFile, outputPath, lowestRows);
+        RecordEmailResult(inputFile, outputPath);
         Console.WriteLine($"Lowest price Excel saved: {outputPath}");
+        await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
     }
 
-    private static async Task RunEmailModeAsync(string[] args)
+    private static EmailReceiverOptions LoadEmailOptions()
     {
         var configuration = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
@@ -384,7 +388,76 @@ class Program
             .Build();
         var options = configuration.GetSection("EmailReceiver").Get<EmailReceiverOptions>() ?? new EmailReceiverOptions();
         options.Password = configuration["EmailReceiver:Password"];
+        var sender = configuration.GetSection("EmailResultSender").Get<EmailResultSenderOptions>();
+        if (sender is not null) options.ResultSender = sender;
+        options.ResultSender.Password = configuration["EmailResultSender:Password"];
         options.ResolvePaths(Environment.CurrentDirectory);
+        return options;
+    }
+
+    private static void RecordEmailResult(string inputPath, string resultPath)
+    {
+        var options = LoadEmailOptions();
+        var jobs = new EmailJobStore(options.JobsPath);
+        var job = jobs.FindByInputPath(inputPath);
+        if (job is null) return;
+        jobs.SetResult(job, resultPath);
+    }
+
+    private static async Task SendPendingResultsAsync(EmailReceiverOptions options, bool suppressDisabled = false)
+    {
+        if (!options.ResultSender.Enabled)
+        {
+            if (!suppressDisabled) Console.WriteLine("Email result sender is disabled.");
+            return;
+        }
+
+        var jobs = new EmailJobStore(options.JobsPath);
+        var pending = jobs.Pending;
+        if (pending.Count == 0) return;
+
+        try
+        {
+            options.ResultSender.Validate();
+        }
+        catch (InvalidOperationException exception)
+        {
+            Console.WriteLine($"Result email not sent; will retry after configuration: {exception.Message}");
+            return;
+        }
+
+        var sender = new EmailResultSender(options.ResultSender);
+        foreach (var job in pending)
+        {
+            if (job.ResultPath is null || !File.Exists(job.ResultPath))
+            {
+                Console.WriteLine($"Result not found; email remains pending: {job.Job.InputPath}");
+                continue;
+            }
+
+            try
+            {
+                await sender.SendAsync(job.Job, job.ResultPath, CancellationToken.None);
+                jobs.MarkSent(job);
+                Console.WriteLine($"Result emailed to {job.Job.Recipient}: {job.ResultPath}");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                Console.WriteLine($"Result email failed; will retry: {exception.Message}");
+            }
+        }
+    }
+
+    private static async Task RunEmailModeAsync(string[] args)
+    {
+        var options = LoadEmailOptions();
+
+        if (args.Contains("--send-results", StringComparer.Ordinal))
+        {
+            await SendPendingResultsAsync(options);
+            return;
+        }
+
         options.Validate();
 
         if (args.Contains("--probe-mailbox", StringComparer.Ordinal))
@@ -407,8 +480,19 @@ class Program
         using var shutdown = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; shutdown.Cancel(); };
         var service = new EmailReceiverService(options);
-        if (args.Contains("--once", StringComparer.Ordinal)) await service.RunOnceAsync(shutdown.Token);
-        else await service.RunAsync(shutdown.Token);
+        if (args.Contains("--once", StringComparer.Ordinal))
+        {
+            await service.RunOnceAsync(shutdown.Token);
+            await SendPendingResultsAsync(options, suppressDisabled: true);
+            return;
+        }
+
+        while (!shutdown.IsCancellationRequested)
+        {
+            await service.RunOnceAsync(shutdown.Token);
+            await SendPendingResultsAsync(options, suppressDisabled: true);
+            await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), shutdown.Token);
+        }
     }
 
     private static async Task<List<OutputRow>> QueryDistributorAsync(

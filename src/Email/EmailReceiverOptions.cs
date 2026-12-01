@@ -16,6 +16,9 @@ public sealed class EmailReceiverOptions
     public string StagingPath { get; set; } = "state/email/staging";
     public string FailPath { get; set; } = "state/email/fail";
     public string ProcessedPath { get; set; } = "state/email-processed.json";
+    public string JobsPath { get; set; } = "state/email-jobs.json";
+
+    public EmailResultSenderOptions ResultSender { get; set; } = new();
 
     public void ResolvePaths(string baseDirectory)
     {
@@ -23,11 +26,17 @@ public sealed class EmailReceiverOptions
         StagingPath = Path.GetFullPath(StagingPath, baseDirectory);
         FailPath = Path.GetFullPath(FailPath, baseDirectory);
         ProcessedPath = Path.GetFullPath(ProcessedPath, baseDirectory);
+        JobsPath = Path.GetFullPath(JobsPath, baseDirectory);
     }
 
     public void Validate()
     {
         if (!Enabled) throw new InvalidOperationException("EmailReceiver is disabled.");
+        ValidateMailbox();
+    }
+
+    public void ValidateMailbox()
+    {
         if (string.IsNullOrWhiteSpace(Host)) throw new InvalidOperationException("EmailReceiver Host is required.");
         if (Port <= 0 || !UseTls) throw new InvalidOperationException("EmailReceiver requires a positive TLS port.");
         if (string.IsNullOrWhiteSpace(Username)) throw new InvalidOperationException("EmailReceiver Username is required.");

@@ -14,4 +14,14 @@ if errorlevel 1 (
 echo.
 echo Starting OMP manual menu...
 dotnet run
+if errorlevel 1 (
+    echo.
+    echo OMP processing failed. Result email not sent.
+    pause
+    exit /b 1
+)
+
+echo.
+echo Retrying pending result emails...
+dotnet run -- --send-results
 pause
