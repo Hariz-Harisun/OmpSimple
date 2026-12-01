@@ -400,7 +400,11 @@ class Program
         var options = LoadEmailOptions();
         var jobs = new EmailJobStore(options.JobsPath);
         var job = jobs.FindByInputPath(inputPath);
-        if (job is null) return;
+        if (job is null)
+        {
+            Console.WriteLine($"No email job metadata for input; result email skipped: {inputPath}");
+            return;
+        }
         jobs.SetResult(job, resultPath);
     }
 
@@ -414,7 +418,12 @@ class Program
 
         var jobs = new EmailJobStore(options.JobsPath);
         var pending = jobs.Pending;
-        if (pending.Count == 0) return;
+        Console.WriteLine($"Pending result emails: {pending.Count}");
+        if (pending.Count == 0)
+        {
+            Console.WriteLine("No result emails pending.");
+            return;
+        }
 
         try
         {
