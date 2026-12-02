@@ -9,7 +9,10 @@ public sealed record EmailJob(
     string MessageId,
     string Subject,
     string OriginalFileName,
-    DateTimeOffset ReceivedAt);
+    DateTimeOffset ReceivedAt,
+    string Sender = "",
+    string ReplyTo = "",
+    string References = "");
 
 public sealed class EmailJobState
 {

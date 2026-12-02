@@ -65,11 +65,14 @@ public sealed class EmailReceiverService
                         _jobs.Add(new EmailJob(
                             destination,
                             hash,
-                            message.Sender,
+                            message.ReplyTo,
                             message.MessageId,
                             message.Subject,
                             attachment.FileName,
-                            DateTimeOffset.UtcNow));
+                            DateTimeOffset.UtcNow,
+                            message.Sender,
+                            message.ReplyTo,
+                            message.References));
                         counts.Accepted++;
                         _log($"accepted {attachment.FileName} to {destination}");
                     }

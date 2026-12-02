@@ -42,7 +42,9 @@ public sealed class EmailResultSender
         if (!string.IsNullOrWhiteSpace(job.MessageId))
         {
             message.InReplyTo = job.MessageId;
-            message.References.Add(job.MessageId);
+            var references = string.Join(" ", new[] { job.References, job.MessageId }
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
+            message.Headers.Replace(HeaderId.References, references);
         }
 
         var body = new BodyBuilder

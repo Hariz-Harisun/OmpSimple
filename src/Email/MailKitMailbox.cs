@@ -7,7 +7,7 @@ using MimeKit;
 namespace OmpSimple.Email;
 
 public sealed record MailboxAttachment(string PartId, string FileName, long Size);
-public sealed record MailboxMessage(string Uid, string MessageId, string Sender, string Subject, IReadOnlyList<MailboxAttachment> Attachments);
+public sealed record MailboxMessage(string Uid, string MessageId, string Sender, string ReplyTo, string Subject, string References, IReadOnlyList<MailboxAttachment> Attachments);
 
 public sealed class MailKitMailbox : IAsyncDisposable
 {
@@ -31,7 +31,7 @@ public sealed class MailKitMailbox : IAsyncDisposable
     {
         var folder = RequireFolder();
         var ids = await folder.SearchAsync(SearchQuery.NotSeen, cancellationToken);
-        var summaries = await folder.FetchAsync(ids, MessageSummaryItems.Envelope | MessageSummaryItems.BodyStructure, cancellationToken);
+        var summaries = await folder.FetchAsync(ids, MessageSummaryItems.Envelope | MessageSummaryItems.BodyStructure | MessageSummaryItems.Headers, cancellationToken);
         var messages = new List<MailboxMessage>();
         foreach (var summary in summaries)
         {
@@ -46,7 +46,10 @@ public sealed class MailKitMailbox : IAsyncDisposable
                     attachments.Add(new MailboxAttachment(basic.PartSpecifier, basic.FileName, basic.Octets));
                 }
             }
-            messages.Add(new MailboxMessage(uid, summary.Envelope?.MessageId ?? "<uid-" + uid + ">", summary.Envelope?.From?.Mailboxes.FirstOrDefault()?.Address ?? "", summary.Envelope?.Subject ?? "", attachments));
+            var sender = summary.Envelope?.From?.Mailboxes.FirstOrDefault()?.Address ?? "";
+            var replyTo = summary.Envelope?.ReplyTo?.Mailboxes.FirstOrDefault()?.Address ?? sender;
+            var references = summary.Headers?[HeaderId.References] ?? "";
+            messages.Add(new MailboxMessage(uid, summary.Envelope?.MessageId ?? "<uid-" + uid + ">", sender, replyTo, summary.Envelope?.Subject ?? "", references, attachments));
         }
         return messages;
     }
