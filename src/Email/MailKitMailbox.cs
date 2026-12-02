@@ -48,8 +48,9 @@ public sealed class MailKitMailbox : IAsyncDisposable
             }
             var sender = summary.Envelope?.From?.Mailboxes.FirstOrDefault()?.Address ?? "";
             var replyTo = summary.Envelope?.ReplyTo?.Mailboxes.FirstOrDefault()?.Address ?? sender;
+            var messageId = summary.Headers?[HeaderId.MessageId] ?? summary.Envelope?.MessageId ?? "<uid-" + uid + ">";
             var references = summary.Headers?[HeaderId.References] ?? "";
-            messages.Add(new MailboxMessage(uid, summary.Envelope?.MessageId ?? "<uid-" + uid + ">", sender, replyTo, summary.Envelope?.Subject ?? "", references, attachments));
+            messages.Add(new MailboxMessage(uid, messageId, sender, replyTo, summary.Envelope?.Subject ?? "", references, attachments));
         }
         return messages;
     }

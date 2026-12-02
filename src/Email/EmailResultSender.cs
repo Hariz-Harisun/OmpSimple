@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;
@@ -12,7 +13,7 @@ public sealed class EmailResultSenderOptions
     public string Username { get; set; } = "";
     public string? Password { get; set; }
     public string From { get; set; } = "";
-    public string SubjectPrefix { get; set; } = "OMP result: ";
+    public string SubjectPrefix { get; set; } = "Re: ";
 
     public void Validate()
     {
@@ -39,12 +40,18 @@ public sealed class EmailResultSender
         message.From.Add(MailboxAddress.Parse(_options.From));
         message.To.Add(MailboxAddress.Parse(job.Recipient));
         message.Subject = BuildSubject(job.Subject);
-        if (!string.IsNullOrWhiteSpace(job.MessageId))
+        var messageId = NormalizeMessageId(job.MessageId);
+        if (messageId is not null)
         {
-            message.InReplyTo = job.MessageId;
-            var references = string.Join(" ", new[] { job.References, job.MessageId }
-                .Where(value => !string.IsNullOrWhiteSpace(value)));
-            message.Headers.Replace(HeaderId.References, references);
+            message.InReplyTo = messageId;
+            var references = new[] { job.References, messageId }
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .SelectMany(value => value!.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .Select(NormalizeMessageId)
+                .Where(value => value is not null)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in references)
+                message.References.Add(reference!);
         }
 
         var body = new BodyBuilder
@@ -61,11 +68,18 @@ public sealed class EmailResultSender
         await smtp.DisconnectAsync(true, cancellationToken);
     }
 
-    private string BuildSubject(string originalSubject)
+    private static string BuildSubject(string originalSubject)
     {
         var subject = string.IsNullOrWhiteSpace(originalSubject) ? "quotation" : originalSubject.Trim();
-        return subject.StartsWith(_options.SubjectPrefix, StringComparison.OrdinalIgnoreCase)
+        return subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
             ? subject
-            : _options.SubjectPrefix + subject;
+            : "Re: " + subject;
+    }
+
+    private static string? NormalizeMessageId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var match = Regex.Match(value.Trim(), "<[^<>\\r\\n]+>");
+        return match.Success ? match.Value : "<" + value.Trim().Trim('<', '>') + ">";
     }
 }

@@ -61,7 +61,7 @@ Email behavior:
 - Keeps failed-download messages unread for retry.
 - Stores mailbox and SMTP passwords outside the repository using .NET user secrets.
 - Records accepted email jobs in `state/email-jobs.json`.
-- Attaches the generated result workbook and replies to the original sender after successful processing.
+- Attaches the generated result workbook and replies in the original email thread after successful processing.
 - Uses SMTP retry state; a job is marked sent only after SMTP succeeds.
 
 Set the SMTP secret:
