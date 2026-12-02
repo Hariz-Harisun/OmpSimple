@@ -55,6 +55,7 @@ Email behavior:
 - Validates ZIP/XLSX structure, required sheets, 22 columns, and file size.
 - Writes through a staging file and atomic `.part` rename.
 - Keeps SHA-256 state for duplicate detection.
+- Automatically redelivers a previously completed email when its local input file was deleted and the email is unread again; normal duplicates remain blocked.
 - Moves invalid files to `state/email/fail/` with a reason file.
 - Marks a message read only after its attachments are handled.
 - Keeps failed-download messages unread for retry.

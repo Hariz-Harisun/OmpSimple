@@ -61,6 +61,42 @@ public sealed class EmailJobStore
         }
     }
 
+    public EmailJobState? FindByHash(string hash)
+    {
+        lock (_gate)
+        {
+            return _jobs.FirstOrDefault(state => string.Equals(state.Job.FileHash, hash, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public bool CanRedeliver(EmailJobState state)
+    {
+        lock (_gate)
+        {
+            return state.SentAt is not null && !File.Exists(state.Job.InputPath);
+        }
+    }
+
+    public void AddOrReset(EmailJob job)
+    {
+        lock (_gate)
+        {
+            var existing = _jobs.FirstOrDefault(state =>
+                string.Equals(state.Job.FileHash, job.FileHash, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+            {
+                _jobs.Add(new EmailJobState { Job = job });
+            }
+            else
+            {
+                existing.Job = job;
+                existing.ResultPath = null;
+                existing.SentAt = null;
+            }
+            Save();
+        }
+    }
+
     public IReadOnlyList<EmailJobState> Pending
     {
         get { lock (_gate) return _jobs.Where(state => state.SentAt is null && !string.IsNullOrWhiteSpace(state.ResultPath)).ToList(); }

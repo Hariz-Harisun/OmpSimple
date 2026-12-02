@@ -45,11 +45,15 @@ public sealed class EmailReceiverService
                         await using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                             await mailbox.DownloadAsync(message, attachment, output, cancellationToken);
                         var hash = await FileHasher.Sha256Async(staging, cancellationToken);
-                        if (_processed.Contains(hash) || _jobs.ContainsHash(hash))
+                        var existingJob = _jobs.FindByHash(hash);
+                        var canRedeliver = existingJob is not null && _jobs.CanRedeliver(existingJob);
+                        if ((_processed.Contains(hash) || existingJob is not null) && !canRedeliver)
                         {
                             _log($"duplicate {attachment.FileName} from {message.Sender}");
                             File.Delete(staging); counts.Duplicates++; continue;
                         }
+                        if (canRedeliver)
+                            _log($"redelivering previously completed {attachment.FileName} from {message.Sender}");
                         var validation = _validator.Validate(staging, _options);
                         if (!validation.IsValid)
                         {
@@ -62,7 +66,7 @@ public sealed class EmailReceiverService
                         await using (var target = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                             await source.CopyToAsync(target, cancellationToken);
                         File.Move(temporary, destination); File.Delete(staging); _processed.Add(hash);
-                        _jobs.Add(new EmailJob(
+                        _jobs.AddOrReset(new EmailJob(
                             destination,
                             hash,
                             message.ReplyTo,

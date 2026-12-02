@@ -44,6 +44,36 @@ public class EmailJobStoreTests
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }
+
+    [Fact]
+    public void JobStore_AllowsRedeliveryOnlyAfterSentJobInputIsGone()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "OmpSimpleEmailRedelivery_" + Guid.NewGuid());
+        var path = Path.Combine(directory, "jobs.json");
+        var inputPath = Path.Combine(directory, "input.xlsx");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(inputPath, "input");
+            var store = new OmpSimple.Email.EmailJobStore(path);
+            var job = new OmpSimple.Email.EmailJob(inputPath, "HASH", "sender@example.com", "<message@example.com>", "Quote", "input.xlsx", DateTimeOffset.UtcNow);
+            store.Add(job);
+            var state = store.FindByHash("HASH");
+            Assert.NotNull(state);
+            store.MarkSent(state!);
+            Assert.False(store.CanRedeliver(state!));
+
+            File.Delete(inputPath);
+            Assert.True(store.CanRedeliver(state!));
+            store.AddOrReset(job with { ReceivedAt = DateTimeOffset.UtcNow });
+            Assert.Empty(store.Pending);
+            Assert.Null(store.FindByHash("HASH")!.SentAt);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
 }
 
 public class LowestPriceSelectorTests
