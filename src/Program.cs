@@ -27,11 +27,51 @@ class Program
 
     private static int ScreenStartRow;
     private static string InputFolder => Path.Combine(Environment.CurrentDirectory, "input");
+    private static string PendingFolder => Path.Combine(Environment.CurrentDirectory, "pending");
     private static string OutputFolder => Path.Combine(Environment.CurrentDirectory, "output");
     private static string LogsFolder => Path.Combine(Environment.CurrentDirectory, "logs");
 
+    private static QueueManager CreateQueue() => new(InputFolder, PendingFolder);
+
+    private static string[] GetInputFiles() => CreateQueue().GetAvailableFiles().ToArray();
+
+    private static void UpdateEmailInputPath(string oldPath, string newPath)
+    {
+        var options = LoadEmailOptions();
+        var jobs = new EmailJobStore(options.JobsPath);
+        if (jobs.FindByInputPath(oldPath) is not null)
+            jobs.UpdateInputPath(oldPath, newPath);
+    }
+
+    private static string MovePartialWorkbookToPending(string inputFile, string partialOutput)
+    {
+        Directory.CreateDirectory(PendingFolder);
+        var pendingPath = Path.Combine(PendingFolder, Path.GetFileName(inputFile));
+        if (!string.Equals(Path.GetFullPath(inputFile), Path.GetFullPath(pendingPath), StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pendingPath))
+        {
+            var stem = Path.GetFileNameWithoutExtension(inputFile);
+            var extension = Path.GetExtension(inputFile);
+            pendingPath = Path.Combine(PendingFolder, $"{stem}_{DateTime.Now:yyyyMMdd-HHmmss}{extension}");
+        }
+
+        File.Copy(partialOutput, pendingPath, overwrite: true);
+        if (!string.Equals(Path.GetFullPath(inputFile), Path.GetFullPath(pendingPath), StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(inputFile);
+            UpdateEmailInputPath(inputFile, pendingPath);
+        }
+        return pendingPath;
+    }
+
     static async Task Main(string[] args)
     {
+        if (args.Contains("--automation", StringComparer.Ordinal))
+        {
+            await RunAutomationAsync();
+            return;
+        }
+
         if (args.Contains("--probe-mailbox", StringComparer.Ordinal) || args.Contains("--receive-email", StringComparer.Ordinal) || args.Contains("--send-results", StringComparer.Ordinal))
         {
             await RunEmailModeAsync(args);
@@ -41,6 +81,7 @@ class Program
         Console.WriteLine(Banner);
         ScreenStartRow = SafeCursorTop() + 1;
         Directory.CreateDirectory(InputFolder);
+        Directory.CreateDirectory(PendingFolder);
         Directory.CreateDirectory(OutputFolder);
         Directory.CreateDirectory(LogsFolder);
 
@@ -52,6 +93,60 @@ class Program
 
             await RunChoiceAsync(choice, rateTracker);
         }
+    }
+
+    private static async Task RunAutomationAsync()
+    {
+        var options = LoadEmailOptions();
+        options.Validate();
+        Directory.CreateDirectory(InputFolder);
+        Directory.CreateDirectory(PendingFolder);
+        Directory.CreateDirectory(OutputFolder);
+        Directory.CreateDirectory(LogsFolder);
+
+        using var shutdown = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            shutdown.Cancel();
+            Console.WriteLine("Shutdown requested; finishing the current step...");
+        };
+
+        var rateTracker = DistributorRateTracker.CreateDefault();
+        var receiver = new EmailReceiverService(options);
+        Console.WriteLine("OMP automation started.");
+        Console.WriteLine($"Polling every {options.PollIntervalSeconds} seconds. Press Ctrl+C to stop.");
+
+        while (!shutdown.IsCancellationRequested)
+        {
+            try
+            {
+                var received = await receiver.RunOnceAsync(shutdown.Token);
+                Console.WriteLine($"Email cycle: accepted={received.Accepted}, rejected={received.Rejected}, duplicates={received.Duplicates}");
+
+                await RunLowestPriceSelectionAsync(rateTracker);
+                await SendPendingResultsAsync(options, suppressDisabled: true);
+            }
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Automation cycle failed; queue preserved: {exception.Message}");
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), shutdown.Token);
+            }
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+
+        Console.WriteLine("OMP automation stopped.");
     }
 
     private static async Task RunChoiceAsync(string choice, DistributorRateTracker rateTracker)
@@ -95,10 +190,12 @@ class Program
 
     private static async Task ProcessDistributorAsync(string distributor, DistributorRateTracker rateTracker)
     {
-        var inputFiles = Directory.GetFiles(InputFolder, "*.xlsx");
-        if (inputFiles.Length == 0)
+        var queue = CreateQueue();
+        queue.RecoverOrphanedClaims();
+        var inputFiles = queue.GetAvailableFiles();
+        if (inputFiles.Count == 0)
         {
-            Console.WriteLine("No .xlsx files in input/");
+            Console.WriteLine("No .xlsx files in input/ or pending/");
             return;
         }
 
@@ -125,9 +222,23 @@ class Program
 
         foreach (var file in inputFiles)
         {
+            if (!queue.TryAcquire(file, out var lease))
+            {
+                Console.WriteLine($"Queue item busy; leaving for another worker: {file}");
+                continue;
+            }
+
+            using (lease)
+            {
             Console.WriteLine($"Processing: {file}");
-            var inputRows = ExcelProcessor.ReadInput(file);
-            Console.WriteLine($"  {inputRows.Count} rows read");
+            var allInputRows = ExcelProcessor.ReadInput(file, file.StartsWith(PendingFolder, StringComparison.OrdinalIgnoreCase));
+            Console.WriteLine($"  {allInputRows.Count} rows pending");
+            var capacity = rateTracker.GetRemainingDailyCalls(supplierName);
+            var batch = QuotaBatchPlanner.Select(allInputRows, new Dictionary<string, int> { [supplierName] = capacity });
+            var inputRows = batch.Ready;
+            var quotaDeferred = batch.Deferred.Count > 0;
+            if (quotaDeferred)
+                Console.WriteLine($"  Quota safety: processing {inputRows.Count}; deferring {batch.Deferred.Count} row(s) to pending/");
 
             var outputRows = new List<OutputRow>();
             int found = 0, notFound = 0, skipped = 0, apiCalls = 0;
@@ -233,6 +344,12 @@ class Program
                 outputRows.Add(outputRow);
                 }
 
+            if (quotaDeferred)
+            {
+                foreach (var deferredRow in batch.Deferred)
+                    outputRows.Add(new OutputRow { Input = deferredRow, Remarks = "Waiting for quota; will continue from pending/" });
+            }
+
             processing.Dispose();
 
             var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
@@ -249,19 +366,24 @@ class Program
             // Save Excel
             ExcelProcessor.WriteOutput(file, xlsxPath, outputRows);
 
-            // Verify both exist then delete input (only if no rate limit/auth failure)
+            // Keep unfinished work in pending/; email only after the final batch.
             if (File.Exists(jsonPath) && File.Exists(xlsxPath))
             {
-                RecordEmailResult(file, xlsxPath);
-                await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
-
-                if (anyRateLimitOrAuthFailure)
+                if (quotaDeferred)
                 {
-                    Console.WriteLine($"  Input NOT deleted (rate limit or auth failure occurred)");
+                    var pendingPath = MovePartialWorkbookToPending(file, xlsxPath);
+                    Console.WriteLine($"  Partial workbook moved to pending: {pendingPath}");
+                }
+                else if (anyRateLimitOrAuthFailure)
+                {
+                    var pendingPath = MovePartialWorkbookToPending(file, xlsxPath);
+                    Console.WriteLine($"  Partial workbook moved to pending after API limit: {pendingPath}");
                     Console.WriteLine($"  API failure details: {failureLogPath}");
                 }
                 else
                 {
+                    RecordEmailResult(file, xlsxPath);
+                    await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
                     File.Delete(file);
                     Console.WriteLine($"  Input deleted: {file}");
                 }
@@ -286,6 +408,7 @@ class Program
             {
                 processing.Dispose();
             }
+        }
         }
 
         Console.WriteLine("Done.");
@@ -330,23 +453,49 @@ class Program
 
     private static async Task RunLowestPriceSelectionAsync(DistributorRateTracker rateTracker)
     {
-        var inputFile = Directory.GetFiles(InputFolder, "*.xlsx")
-            .OrderByDescending(File.GetLastWriteTime)
-            .FirstOrDefault();
+        var queue = CreateQueue();
+        queue.RecoverOrphanedClaims();
+        while (queue.GetAvailableFiles().Count > 0)
+        {
+            var candidate = queue.GetAvailableFiles().FirstOrDefault();
+            if (candidate is null || !queue.TryAcquire(candidate, out var lease))
+                break;
+
+            bool completed;
+            using (lease!)
+                completed = await RunLowestPriceSelectionBatchAsync(rateTracker, candidate);
+
+            if (!completed)
+                break;
+        }
+    }
+
+    private static async Task<bool> RunLowestPriceSelectionBatchAsync(DistributorRateTracker rateTracker, string inputFile)
+    {
         if (inputFile == null)
         {
-            Console.WriteLine("No .xlsx files in input/. Returning to menu.");
-            return;
+            Console.WriteLine("No .xlsx files in input/ or pending/. Returning to menu.");
+            return false;
         }
 
-        var inputRows = ExcelProcessor.ReadInput(inputFile);
-        if (inputRows.Count == 0)
+        var allInputRows = ExcelProcessor.ReadInput(inputFile, inputFile.StartsWith(PendingFolder, StringComparison.OrdinalIgnoreCase));
+        if (allInputRows.Count == 0)
         {
-            Console.WriteLine("Input workbook has no quote rows. Returning to menu.");
-            return;
+            Console.WriteLine("Input workbook has no pending quote rows. Returning to menu.");
+            return true;
         }
 
+        var quotaByProvider = new Dictionary<string, int>
+        {
+            ["DigiKey"] = rateTracker.GetRemainingDailyCalls("DigiKey"),
+            ["Mouser"] = rateTracker.GetRemainingDailyCalls("Mouser"),
+            ["Element14"] = rateTracker.GetRemainingDailyCalls("Element14")
+        };
+        var batch = QuotaBatchPlanner.Select(allInputRows, quotaByProvider);
+        var inputRows = batch.Ready;
+        var quotaDeferred = batch.Deferred.Count > 0;
         Console.WriteLine($"Processing lowest price in parallel: {inputFile}");
+        Console.WriteLine($"  Rows pending: {allInputRows.Count}; processing now: {inputRows.Count}; deferred: {batch.Deferred.Count}");
         var distributorChoices = new[] { "1", "2", "3" };
         using var progress = LowestPriceProgress.Start(["DigiKey", "Mouser", "Element14"]);
         var distributorTasks = distributorChoices.Select(async choice =>
@@ -354,12 +503,13 @@ class Program
             var distributorName = DistributorFactory.CreateName(choice);
             try
             {
-                return (Rows: await QueryDistributorAsync(choice, inputRows, rateTracker, progress), Error: (string?)null);
+                var result = await QueryDistributorAsync(choice, inputRows, rateTracker, progress);
+                return (Rows: result.Rows, RetryableFailure: result.RetryableFailure, Error: (string?)null);
             }
             catch (Exception ex)
             {
                 progress.Finished(distributorName, 0);
-                return (Rows: new List<OutputRow>(), Error: $"  {distributorName} failed: {ex.Message}");
+                return (Rows: new List<OutputRow>(), RetryableFailure: true, Error: $"  {distributorName} failed: {ex.Message}");
             }
         }).ToArray();
 
@@ -368,15 +518,39 @@ class Program
         foreach (var error in distributorResults.Select(result => result.Error).Where(error => error != null))
             Console.WriteLine(error);
 
+        var retryableFailure = distributorResults.Any(result => result.RetryableFailure);
         var distributorRows = distributorResults.Select(result => result.Rows).ToArray();
-        var lowestRows = LowestPriceSelector.Select(distributorRows);
+        var lowestRows = retryableFailure ? [] : LowestPriceSelector.Select(distributorRows);
+        var rowsToDefer = retryableFailure ? inputRows.Concat(batch.Deferred).ToList() : batch.Deferred.ToList();
+        if (rowsToDefer.Count > 0)
+        {
+            var processedNumbers = lowestRows.Select(row => row.Input.RowNumber).ToHashSet();
+            foreach (var deferredRow in rowsToDefer)
+            {
+                if (processedNumbers.Contains(deferredRow.RowNumber)) continue;
+                lowestRows.Add(new OutputRow { Input = deferredRow, Remarks = "Waiting for quota; will continue from pending/" });
+            }
+            quotaDeferred = true;
+        }
         var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var baseName = Path.GetFileNameWithoutExtension(inputFile);
         var outputPath = Path.Combine(OutputFolder, $"{baseName}_lowest_price_{timestamp}.xlsx");
         ExcelProcessor.WriteLowestPrice(inputFile, outputPath, lowestRows);
-        RecordEmailResult(inputFile, outputPath);
-        Console.WriteLine($"Lowest price Excel saved: {outputPath}");
-        await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
+        if (quotaDeferred)
+        {
+            var pendingPath = MovePartialWorkbookToPending(inputFile, outputPath);
+            Console.WriteLine($"Lowest price partial workbook moved to pending: {pendingPath}");
+        }
+        else
+        {
+            RecordEmailResult(inputFile, outputPath);
+            Console.WriteLine($"Lowest price Excel saved: {outputPath}");
+            await SendPendingResultsAsync(LoadEmailOptions(), suppressDisabled: true);
+            File.Delete(inputFile);
+            Console.WriteLine($"Input deleted: {inputFile}");
+        }
+
+        return !quotaDeferred;
     }
 
     private static EmailReceiverOptions LoadEmailOptions()
@@ -504,7 +678,7 @@ class Program
         }
     }
 
-    private static async Task<List<OutputRow>> QueryDistributorAsync(
+    private static async Task<(List<OutputRow> Rows, bool RetryableFailure)> QueryDistributorAsync(
         string choice,
         IReadOnlyList<InputRow> inputRows,
         DistributorRateTracker rateTracker,
@@ -516,6 +690,7 @@ class Program
         var supplierName = distributorClient.Name;
         var mpnCache = new Dictionary<string, SupplierSearchResult>();
         var outputRows = new List<OutputRow>();
+        var retryableFailure = false;
 
         foreach (var row in inputRows)
         {
@@ -529,6 +704,13 @@ class Program
             }
             else
             {
+                if (retryableFailure)
+                {
+                    outputRow.Remarks = "Waiting for quota; will continue from pending/";
+                    outputRows.Add(outputRow);
+                    continue;
+                }
+
                 if (!mpnCache.TryGetValue(cleanedMpn, out var result))
                 {
                     result = await client.SearchAsync(cleanedMpn);
@@ -538,7 +720,8 @@ class Program
 
                 if (result.StatusCode is 401 or 403 or 429)
                 {
-                    remarks = $"HTTP {result.StatusCode}";
+                    retryableFailure = true;
+                    remarks = $"Waiting for quota; HTTP {result.StatusCode}";
                 }
                 else if (result.Response?.Products.Count > 0)
                 {
@@ -561,6 +744,6 @@ class Program
         }
 
         progress.Finished(supplierName, outputRows.Count);
-        return outputRows;
+        return (outputRows, retryableFailure);
     }
 }

@@ -24,7 +24,7 @@ public sealed class DistributorRateTracker
 
     public static DistributorRateTracker CreateDefault(string? statePath = null)
     {
-        statePath ??= Path.Combine(Path.GetTempPath(), "OmpSimple-rate-limits.json");
+        statePath ??= Path.Combine(Environment.CurrentDirectory, "state", "rate-limits.json");
         var states = Load(statePath);
 
         AddDefaultIfMissing(states, "DigiKey", perMinuteLimit: 30, dailyLimit: 1000, batchSize: 50);
@@ -38,6 +38,13 @@ public sealed class DistributorRateTracker
         var state = GetState(distributor);
         ResetIfNewDay(state);
         return new DistributorRateInfo(state.PerMinuteLimit, state.DailyLimit, state.BatchSize, state.CallsUsed);
+    }
+
+    public int GetRemainingDailyCalls(string distributor)
+    {
+        var state = GetState(distributor);
+        ResetIfNewDay(state);
+        return Math.Max(0, state.DailyLimit - state.CallsUsed);
     }
 
     public string GetRemainingDisplay(string distributor)

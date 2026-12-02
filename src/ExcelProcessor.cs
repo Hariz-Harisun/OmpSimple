@@ -5,7 +5,12 @@ namespace OmpSimple;
 
 public static class ExcelProcessor
 {
-    public static List<InputRow> ReadInput(string filePath)
+    private static bool IsRetryableRemark(string remark) =>
+        remark.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
+        remark.Contains("auth failed", StringComparison.OrdinalIgnoreCase) ||
+        remark.Contains("waiting for quota", StringComparison.OrdinalIgnoreCase);
+
+    public static List<InputRow> ReadInput(string filePath, bool resumePending = false)
     {
         var rows = new List<InputRow>();
         using var wb = new XLWorkbook(filePath);
@@ -20,6 +25,11 @@ public static class ExcelProcessor
         {
             var row = ws.Row(r);
             if (row.IsEmpty()) continue;
+            if (resumePending &&
+                (!string.IsNullOrWhiteSpace(row.Cell(7).GetString()) ||
+                 (!string.IsNullOrWhiteSpace(row.Cell(22).GetString()) &&
+                  !IsRetryableRemark(row.Cell(22).GetString()))))
+                continue;
 
             var input = new InputRow
             {
@@ -109,6 +119,7 @@ public static class ExcelProcessor
         {
             int r = row.Input.RowNumber;
             var offer = row.ChosenOffer;
+            ws.Cell(r, 22).Value = row.Remarks;             // V
             if (offer == null) continue;
 
             ws.Cell(r, 7).Value = offer.Supplier;           // G
@@ -126,7 +137,6 @@ public static class ExcelProcessor
             ws.Cell(r, 19).Value = offer.AuthorisedDistributor; // S
             ws.Cell(r, 20).Value = offer.RoHS_REACH;        // T
             ws.Cell(r, 21).Value = offer.Coo;               // U
-            ws.Cell(r, 22).Value = row.Remarks;             // V
         }
 
         wb.Save();

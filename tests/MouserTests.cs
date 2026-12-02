@@ -59,7 +59,7 @@ public class MouserTests
             Content = new StringContent("{\"message\":\"invalid api key\"}", Encoding.UTF8, "application/json")
         }, _ => { });
         using var http = new HttpClient(handler);
-        using var client = new MouserClient(http, "test-api-key");
+        using var client = new MouserClient(http, "test-api-key", TestRateTracker());
 
         var result = await client.SearchRawAsync("TEST-123");
 
@@ -115,7 +115,7 @@ public class MouserTests
             """, Encoding.UTF8, "application/json")
         }, body => requestBody = body);
         using var http = new HttpClient(handler);
-        using var client = new MouserClient(http, "test-api-key");
+        using var client = new MouserClient(http, "test-api-key", TestRateTracker());
 
         var (response, status, _, _, _) = await client.SearchAsync("SMT;SMD0603;2u2;+10%;-10%;10V;X5R");
 
@@ -189,7 +189,7 @@ public class MouserTests
             };
         }, body => requestBody = body);
         using var http = new HttpClient(handler);
-        using var client = new MouserClient(http, "test-api-key");
+        using var client = new MouserClient(http, "test-api-key", TestRateTracker());
 
         var (response, status, _, _, _) = await client.SearchAsync("TEST-123");
 
@@ -199,6 +199,9 @@ public class MouserTests
         Assert.Contains("\"keyword\":\"TEST-123\"", requestBody);
         Assert.Contains("apiKey=test-api-key", handler.LastRequest!.RequestUri!.Query);
     }
+
+    private static DistributorRateTracker TestRateTracker() =>
+        DistributorRateTracker.CreateDefault(Path.Combine(Path.GetTempPath(), "OmpSimpleMouser_" + Guid.NewGuid(), "rates.json"));
 
     private sealed class CapturingHandler : HttpMessageHandler
     {

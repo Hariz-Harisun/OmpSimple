@@ -78,11 +78,54 @@ dotnet run -- --send-results
 
 `appsettings.json` contains non-secret mailbox/SMTP routing only. Do not commit passwords, app passwords, API keys, input workbooks, output workbooks, `state/`, or `logs/`.
 
+## Quota safety queue
+
+Quota state is stored in `state/rate-limits.json`. Before a run, OmpSimple compares remaining daily calls with the number of unique MPN + manufacturer lookups. It processes only the safe batch.
+
+When quota is insufficient:
+
+- Processable rows run immediately.
+- The partial workbook moves to project-root `pending/`.
+- The result email waits.
+- The next run reads `pending/` first, skips completed rows, continues deferred rows.
+- The final workbook is emailed only after all rows finish.
+
+A runtime HTTP 429 or authentication failure also moves the partial workbook to `pending/`. Duplicate MPN + manufacturer rows consume one lookup. `pending/` is runtime data and ignored by Git.
+
+Burst handling:
+
+- Queue order is FIFO within `pending/`, then FIFO within `input/`.
+- The processor drains affordable queued workbooks in one run, not just one workbook.
+- Each workbook receives an atomic `.claim` lease, preventing two processor instances from pricing the same workbook.
+- A crashed worker leaves a claim that the next run recovers before processing.
+- Quota exhaustion stops the drain without dropping or emailing incomplete work.
+- One active processor instance is still recommended; claims protect against accidental concurrent runs.
+
+## Fully Automated Mode
+
+Run one long-lived process for receive → lowest-price processing → threaded reply:
+
+```bash
+dotnet run -- --automation
+```
+
+Each cycle:
+
+1. Reads unread `.xlsx` attachments from the configured mailbox folder.
+2. Places accepted files atomically in `input/`.
+3. Processes `pending/` first, then new `input/` files with DigiKey, Mouser, and Element14.
+4. Sends the completed workbook as a reply in the original email thread.
+5. Waits `EmailReceiver:PollIntervalSeconds`, then repeats.
+
+Use `Ctrl+C` for a graceful stop. Incomplete or quota-limited work remains in `pending/`; no partial lowest-price workbook is emailed. Transient mailbox, API, or SMTP failures are logged and retried in the next cycle.
+
 ## Run
 
 ```bash
 dotnet run
 ```
+
+The normal command opens the interactive menu. Use `dotnet run -- --automation` for unattended operation.
 
 Menu options:
 
@@ -103,12 +146,12 @@ After selecting options 1–4:
 
 ## Distributor Processing
 
-Options 1–3 select the newest `.xlsx` file in `input/`, query the selected distributor, and create two files in `output/`:
+Options 1–3 select the oldest queued `.xlsx` file from `pending/` first, then `input/`, query the selected distributor, and create two files in `output/`:
 
 - `foo_<timestamp>-<Distributor>.json`
 - `foo_<timestamp>-<Distributor>.xlsx`
 
-The Excel output preserves the input workbook and fills columns G–V. The input file is deleted only after both output files are saved successfully and no rate-limit or authentication failure occurred.
+- Completed input workbooks are deleted only after output files are saved successfully; quota-limited workbooks remain in `pending/`.
 
 ## Lowest Price Selection
 
@@ -120,7 +163,7 @@ Option 4:
 - Writes one workbook to `output/`: `foo_lowest_price_<timestamp>.xlsx`.
 - Preserves the input workbook format and existing content.
 - Writes selected supplier, offer data, and remarks into columns G–V.
-- Does not delete the input workbook.
+- Deletes the input workbook only after the final batch completes; quota-limited workbooks remain in `pending/`.
 
 The three distributor progress lines remain visible during processing. A distributor failure is reported, while results from the other distributors can still be used.
 

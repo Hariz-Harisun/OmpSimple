@@ -76,6 +76,129 @@ public class EmailJobStoreTests
     }
 }
 
+public class QueueManagerTests
+{
+    [Fact]
+    public void PendingFilesComeBeforeFreshInputInOldestFirstOrder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "OmpSimpleQueue_" + Guid.NewGuid());
+        var input = Path.Combine(root, "input");
+        var pending = Path.Combine(root, "pending");
+        try
+        {
+            Directory.CreateDirectory(input);
+            Directory.CreateDirectory(pending);
+            var fresh = Path.Combine(input, "fresh.xlsx");
+            var waiting = Path.Combine(pending, "waiting.xlsx");
+            File.WriteAllText(fresh, "fresh");
+            File.WriteAllText(waiting, "waiting");
+            File.SetLastWriteTimeUtc(fresh, DateTime.UtcNow.AddMinutes(-10));
+            File.SetLastWriteTimeUtc(waiting, DateTime.UtcNow);
+
+            var queue = new QueueManager(input, pending);
+            Assert.Equal(waiting, queue.GetAvailableFiles()[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RecoverOrphanedClaimMakesWorkbookAvailableAgain()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "OmpSimpleQueueRecovery_" + Guid.NewGuid());
+        var input = Path.Combine(root, "input");
+        var pending = Path.Combine(root, "pending");
+        try
+        {
+            Directory.CreateDirectory(input);
+            var file = Path.Combine(input, "quote.xlsx");
+            File.WriteAllText(file, "quote");
+            File.WriteAllBytes(file + ".claim", BitConverter.GetBytes(1234));
+
+            var queue = new QueueManager(input, pending);
+            Assert.Empty(queue.GetAvailableFiles());
+            Assert.Equal(1, queue.RecoverOrphanedClaims());
+            Assert.Equal(file, queue.GetAvailableFiles()[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ClaimPreventsConcurrentProcessingAndReleasesOnDispose()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "OmpSimpleQueueClaim_" + Guid.NewGuid());
+        var input = Path.Combine(root, "input");
+        var pending = Path.Combine(root, "pending");
+        try
+        {
+            Directory.CreateDirectory(input);
+            var file = Path.Combine(input, "quote.xlsx");
+            File.WriteAllText(file, "quote");
+            var first = new QueueManager(input, pending);
+            var second = new QueueManager(input, pending);
+            Assert.True(first.TryAcquire(file, out var lease));
+            Assert.False(second.TryAcquire(file, out _));
+            lease!.Dispose();
+            Assert.True(second.TryAcquire(file, out var released));
+            released!.Dispose();
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+}
+
+public class QuotaBatchPlannerTests
+{
+    [Fact]
+    public void SelectsOnlyRowsThatFitTheSmallestProviderQuota()
+    {
+        var rows = new[]
+        {
+            new InputRow { RowNumber = 2, Mpn = "A" },
+            new InputRow { RowNumber = 3, Mpn = "B" },
+            new InputRow { RowNumber = 4, Mpn = "C" }
+        };
+
+        var batch = QuotaBatchPlanner.Select(rows, new Dictionary<string, int>
+        {
+            ["DigiKey"] = 2,
+            ["Mouser"] = 5,
+            ["Element14"] = 5
+        });
+
+        Assert.Equal(new[] { 2, 3 }, batch.Ready.Select(row => row.RowNumber));
+        Assert.Equal(new[] { 4 }, batch.Deferred.Select(row => row.RowNumber));
+    }
+
+    [Fact]
+    public void DuplicateMpnConsumesOneQuotaUnit()
+    {
+        var rows = new[]
+        {
+            new InputRow { RowNumber = 2, Mpn = "same" },
+            new InputRow { RowNumber = 3, Mpn = "same" },
+            new InputRow { RowNumber = 4, Mpn = "other" }
+        };
+
+        var batch = QuotaBatchPlanner.Select(rows, new Dictionary<string, int>
+        {
+            ["DigiKey"] = 2,
+            ["Mouser"] = 2,
+            ["Element14"] = 2
+        });
+
+        Assert.Equal(new[] { 2, 3, 4 }, batch.Ready.Select(row => row.RowNumber));
+        Assert.Empty(batch.Deferred);
+    }
+}
+
 public class LowestPriceSelectorTests
 {
     [Fact]

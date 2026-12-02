@@ -102,6 +102,19 @@ public sealed class EmailJobStore
         get { lock (_gate) return _jobs.Where(state => state.SentAt is null && !string.IsNullOrWhiteSpace(state.ResultPath)).ToList(); }
     }
 
+    public void UpdateInputPath(string oldPath, string newPath)
+    {
+        var oldFullPath = Path.GetFullPath(oldPath);
+        lock (_gate)
+        {
+            var state = _jobs.FirstOrDefault(existing =>
+                string.Equals(Path.GetFullPath(existing.Job.InputPath), oldFullPath, StringComparison.OrdinalIgnoreCase));
+            if (state is null) return;
+            state.Job = state.Job with { InputPath = Path.GetFullPath(newPath) };
+            Save();
+        }
+    }
+
     public void SetResult(EmailJobState state, string resultPath)
     {
         lock (_gate)

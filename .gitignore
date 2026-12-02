@@ -1,6 +1,7 @@
 /bin/
 /obj/
 /input/
+/pending/
 /output/
 /src/Credentials.cs
 *.user

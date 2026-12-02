@@ -119,7 +119,7 @@ public class SpecDeviationTests
             {"keywordSearchReturn":{"currency":"MYR","products":[{"sku":"1","displayName":"MURATA - GRM033C81E104KE14D - SMD Multilayer Ceramic Capacitor, 0.1 µF, 25 V, 0201 [0603 Metric], ± 10%, X6S, GRM Series","brandName":"MURATA","translatedManufacturerPartNumber":"GRM033C81E104KE14D","translatedMinimumOrderQuality":1,"packSize":1,"unitOfMeasure":"EACH","inv":5000,"prices":[{"from":1,"to":99,"cost":0.05}],"rohsStatusCode":"YES"}]}}
             """;
         using var http = new HttpClient(new FixedHandler(body));
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync(X7R100n);
         var (offer, remarks) = OfferSelector.SelectBest(result.Response!.Products, 10, X7R100n, supplier: "Element14");
@@ -192,6 +192,9 @@ public class SpecDeviationTests
         UnitPrice = 1m,
         StandardPricing = [new DigiKeyStandardPricing { BreakQuantity = 1, UnitPrice = 1m }]
     };
+
+    private static DistributorRateTracker TestRateTracker() =>
+        DistributorRateTracker.CreateDefault(Path.Combine(Path.GetTempPath(), "OmpSimpleSpecDeviation_" + Guid.NewGuid(), "rates.json"));
 
     private sealed class FixedHandler(string body) : HttpMessageHandler
     {

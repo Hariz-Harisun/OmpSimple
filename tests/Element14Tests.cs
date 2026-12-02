@@ -81,7 +81,7 @@ public class Element14Tests
             """)
         });
         using var http = new HttpClient(handler);
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync("LM358P");
 
@@ -142,7 +142,7 @@ public class Element14Tests
             """)
         });
         using var http = new HttpClient(handler);
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync("SMT;SMD0603;2u2;+10%;-10%;10V;X5R");
 
@@ -165,6 +165,9 @@ public class Element14Tests
         Assert.Equal("DigiKey", DistributorFactory.CreateName("1"));
         Assert.Equal("Mouser", DistributorFactory.CreateName("2"));
     }
+
+    private static DistributorRateTracker TestRateTracker() =>
+        DistributorRateTracker.CreateDefault(Path.Combine(Path.GetTempPath(), "OmpSimpleElement14Test_" + Guid.NewGuid(), "rates.json"));
 
     private sealed class CapturingHandler : HttpMessageHandler
     {

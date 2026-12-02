@@ -182,7 +182,7 @@ public class Element14SpecTests
             {"keywordSearchReturn":{"currency":"MYR","products":[{"sku":"1","displayName":"MULTICOMP PRO - MC0402WGF1693TCE - SMD Chip Resistor, 169 kohm, ± 1%, 62.5 mW, 0402 [1005 Metric], Thick Film","brandName":"MULTICOMP PRO","translatedManufacturerPartNumber":"MC0402WGF1693TCE","translatedMinimumOrderQuality":10,"packSize":1,"unitOfMeasure":"EACH","inv":500,"prices":[{"from":10,"to":99,"cost":0.02}],"rohsStatusCode":"YES"}]}}
             """);
         using var http = new HttpClient(handler);
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync("SMT;SMD0402;169k;1%;63mW;TC10 0;--");
 
@@ -202,7 +202,7 @@ public class Element14SpecTests
             {"keywordSearchReturn":{"currency":"MYR","products":[{"sku":"1","displayName":"PANASONIC - ERJ2RKF1002X - SMD Chip Resistor, 10 kohm, ± 1%, 100 mW, 0402 [1005 Metric], Thick Film","brandName":"PANASONIC","translatedManufacturerPartNumber":"ERJ2RKF1002X","translatedMinimumOrderQuality":1,"packSize":1,"unitOfMeasure":"EACH","inv":500,"prices":[{"from":1,"to":99,"cost":0.02}],"rohsStatusCode":"YES"}]}}
             """);
         using var http = new HttpClient(handler);
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync("SMT;SMD0402;10k;1%;63mW;--;--");
 
@@ -215,7 +215,7 @@ public class Element14SpecTests
     {
         var handler = new QueueHandler(HttpStatusCode.Forbidden, "<h1>Developer Inactive</h1>");
         using var http = new HttpClient(handler);
-        using var client = new Element14Client(http, "test-key", "my.element14.com");
+        using var client = new Element14Client(http, "test-key", "my.element14.com", TestRateTracker());
 
         var result = await client.SearchAsync("SMT;SMD0402;10k;1%;63mW;--;--");
 
@@ -247,6 +247,9 @@ public class Element14SpecTests
 
         Assert.Equal("Not stated", mapped.Classifications!.ReachStatus);
     }
+
+    private static DistributorRateTracker TestRateTracker() =>
+        DistributorRateTracker.CreateDefault(Path.Combine(Path.GetTempPath(), "OmpSimpleElement14Spec_" + Guid.NewGuid(), "rates.json"));
 
     private sealed class QueueHandler : HttpMessageHandler
     {
