@@ -12,7 +12,8 @@ public sealed record EmailJob(
     DateTimeOffset ReceivedAt,
     string Sender = "",
     string ReplyTo = "",
-    string References = "");
+    string References = "",
+    string AttachmentKey = "");
 
 public sealed class EmailJobState
 {
@@ -53,6 +54,31 @@ public sealed class EmailJobStore
         }
     }
 
+    public bool HasInputPath(string inputPath)
+    {
+        var fullPath = Path.GetFullPath(inputPath);
+        lock (_gate)
+        {
+            return _jobs.Any(state => string.Equals(Path.GetFullPath(state.Job.InputPath), fullPath, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public EmailJobState? FindByMessageId(string messageId)
+    {
+        lock (_gate)
+        {
+            return _jobs.FirstOrDefault(state => string.Equals(state.Job.MessageId, messageId, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public EmailJobState? FindByAttachmentKey(string attachmentKey)
+    {
+        lock (_gate)
+        {
+            return _jobs.FirstOrDefault(state => string.Equals(state.Job.AttachmentKey, attachmentKey, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     public bool ContainsHash(string hash)
     {
         lock (_gate)
@@ -69,6 +95,17 @@ public sealed class EmailJobStore
         }
     }
 
+    public EmailJobState? FindLegacy(string messageId, string originalFileName)
+    {
+        lock (_gate)
+        {
+            return _jobs.FirstOrDefault(state =>
+                string.IsNullOrWhiteSpace(state.Job.AttachmentKey) &&
+                string.Equals(state.Job.MessageId, messageId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(state.Job.OriginalFileName, originalFileName, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     public bool CanRedeliver(EmailJobState state)
     {
         lock (_gate)
@@ -81,8 +118,9 @@ public sealed class EmailJobStore
     {
         lock (_gate)
         {
-            var existing = _jobs.FirstOrDefault(state =>
-                string.Equals(state.Job.FileHash, job.FileHash, StringComparison.OrdinalIgnoreCase));
+            var existing = !string.IsNullOrWhiteSpace(job.AttachmentKey)
+                ? _jobs.FirstOrDefault(state => string.Equals(state.Job.AttachmentKey, job.AttachmentKey, StringComparison.OrdinalIgnoreCase))
+                : _jobs.FirstOrDefault(state => string.Equals(state.Job.FileHash, job.FileHash, StringComparison.OrdinalIgnoreCase));
             if (existing is null)
             {
                 _jobs.Add(new EmailJobState { Job = job });

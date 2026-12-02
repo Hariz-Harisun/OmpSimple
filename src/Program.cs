@@ -113,9 +113,9 @@ class Program
         };
 
         var rateTracker = DistributorRateTracker.CreateDefault();
-        var receiver = new EmailReceiverService(options);
+        await using var receiver = new EmailReceiverService(options);
         Console.WriteLine("OMP automation started.");
-        Console.WriteLine($"Polling every {options.PollIntervalSeconds} seconds. Press Ctrl+C to stop.");
+        Console.WriteLine($"IMAP IDLE enabled; refresh every {options.IdleRefreshSeconds} seconds. Press Ctrl+C to stop.");
 
         while (!shutdown.IsCancellationRequested)
         {
@@ -124,8 +124,12 @@ class Program
                 var received = await receiver.RunOnceAsync(shutdown.Token);
                 Console.WriteLine($"Email cycle: accepted={received.Accepted}, rejected={received.Rejected}, duplicates={received.Duplicates}");
 
+                Console.WriteLine("Pricing cycle started.");
                 await RunLowestPriceSelectionAsync(rateTracker);
+                Console.WriteLine("Pricing cycle complete.");
+                Console.WriteLine("Result email cycle started.");
                 await SendPendingResultsAsync(options, suppressDisabled: true);
+                Console.WriteLine("Result email cycle complete.");
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
@@ -134,11 +138,19 @@ class Program
             catch (Exception exception)
             {
                 Console.WriteLine($"Automation cycle failed; queue preserved: {exception.Message}");
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(options.PollIntervalSeconds, 5)), shutdown.Token);
+                }
+                catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+                {
+                    break;
+                }
             }
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), shutdown.Token);
+                await receiver.WaitForMailboxChangeAsync(shutdown.Token);
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
@@ -622,7 +634,7 @@ class Program
             {
                 await sender.SendAsync(job.Job, job.ResultPath, CancellationToken.None);
                 jobs.MarkSent(job);
-                Console.WriteLine($"Result emailed to {job.Job.Recipient}: {job.ResultPath}");
+                Console.WriteLine($"Result emailed to {job.Job.Recipient}; reply-to Message-ID {job.Job.MessageId}; {job.ResultPath}");
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -645,18 +657,34 @@ class Program
 
         if (args.Contains("--probe-mailbox", StringComparer.Ordinal))
         {
-            await using var mailbox = new MailKitMailbox(options);
-            await mailbox.ConnectAsync(CancellationToken.None);
+            await using var mailbox = new MailKitMailbox(options, Console.WriteLine);
+            using var probeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.MailboxTimeoutSeconds));
+            var probeToken = probeTimeout.Token;
+            var timer = Stopwatch.StartNew();
+            Console.WriteLine($"Mailbox probe started; timeout={options.MailboxTimeoutSeconds}s...");
             try
             {
-                var messages = await mailbox.GetUnreadAsync(CancellationToken.None);
+                await mailbox.ConnectAsync(probeToken);
+                Console.WriteLine($"Mailbox connected in {timer.Elapsed.TotalSeconds:F1}s; querying allowed senders...");
+                var messages = await mailbox.GetMessagesAsync(options.SenderAllowlist, probeToken);
+                Console.WriteLine($"Mailbox query completed in {timer.Elapsed.TotalSeconds:F1}s.");
                 var allowed = messages.Where(message => options.SenderAllowlist.Contains(message.Sender, StringComparer.OrdinalIgnoreCase)).ToList();
-                Console.WriteLine($"Mailbox unread {messages.Count}; matching sender {allowed.Count}");
+                Console.WriteLine($"Mailbox messages {messages.Count}; matching sender {allowed.Count}");
                 foreach (var message in allowed)
                     foreach (var attachment in message.Attachments.Where(attachment => string.Equals(Path.GetExtension(attachment.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase)))
                         Console.WriteLine($"Mailbox attachment {attachment.FileName} from {message.Sender}");
             }
-            finally { await mailbox.DisconnectAsync(CancellationToken.None); }
+            catch (OperationCanceledException) when (probeTimeout.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Mailbox probe exceeded {options.MailboxTimeoutSeconds} seconds.");
+            }
+            finally
+            {
+                using var disconnectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await mailbox.DisconnectAsync(disconnectTimeout.Token); }
+                catch (OperationCanceledException) when (disconnectTimeout.IsCancellationRequested) { Console.WriteLine("Mailbox disconnect timed out after 5s."); }
+                Console.WriteLine($"Mailbox probe finished in {timer.Elapsed.TotalSeconds:F1}s.");
+            }
             return;
         }
 
@@ -674,7 +702,7 @@ class Program
         {
             await service.RunOnceAsync(shutdown.Token);
             await SendPendingResultsAsync(options, suppressDisabled: true);
-            await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), shutdown.Token);
+            await service.WaitForMailboxChangeAsync(shutdown.Token);
         }
     }
 

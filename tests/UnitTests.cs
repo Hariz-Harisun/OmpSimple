@@ -46,6 +46,37 @@ public class EmailJobStoreTests
     }
 
     [Fact]
+    public void JobStore_AllowsSameContentWhenEmailAttachmentIdentityDiffers()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "OmpSimpleEmailUnique_" + Guid.NewGuid());
+        var path = Path.Combine(directory, "jobs.json");
+        try
+        {
+            var store = new OmpSimple.Email.EmailJobStore(path);
+            var first = new OmpSimple.Email.EmailJob(
+                Path.Combine(directory, "first.xlsx"), "SAME-HASH", "one@example.com", "<message-1@example.com>",
+                "Quote", "quote.xlsx", DateTimeOffset.UtcNow, AttachmentKey: "<message-1@example.com>|2");
+            var second = first with
+            {
+                InputPath = Path.Combine(directory, "second.xlsx"),
+                Recipient = "two@example.com",
+                MessageId = "<message-2@example.com>",
+                AttachmentKey = "<message-2@example.com>|2"
+            };
+
+            store.AddOrReset(first);
+            store.AddOrReset(second);
+
+            Assert.NotNull(store.FindByAttachmentKey("<message-1@example.com>|2"));
+            Assert.NotNull(store.FindByAttachmentKey("<message-2@example.com>|2"));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void JobStore_AllowsRedeliveryOnlyAfterSentJobInputIsGone()
     {
         var directory = Path.Combine(Path.GetTempPath(), "OmpSimpleEmailRedelivery_" + Guid.NewGuid());

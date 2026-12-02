@@ -1,4 +1,4 @@
-# OmpSimple
+# OmpSimple v1.0.0
 
 .NET 10 console app that processes Excel quotation files from `input/`, queries DigiKey, Mouser, or Element14, and writes enriched results to `output/`. It also supports querying all three distributors in parallel and generating one workbook with the lowest valid price for each part.
 
@@ -28,7 +28,7 @@
 
 ## Email Receiving
 
-The same OmpSimple application can read unread `.xlsx` attachments from the configured Gmail IMAP folder, validate them, and deliver accepted workbooks atomically into the repository `input/` folder.
+The same OmpSimple application can read `.xlsx` attachments from the configured Gmail IMAP folder, validate them, and deliver accepted workbooks atomically into the repository `input/` folder.
 
 Probe without downloading:
 
@@ -50,17 +50,18 @@ RunOmpSimple.bat
 
 Email behavior:
 
-- Reads only unread messages from the configured folder and allowed senders.
+- Queries only messages from the configured sender allowlist; attachment identity prevents duplicate processing.
 - Downloads only `.xlsx` attachments.
 - Validates ZIP/XLSX structure, required sheets, 22 columns, and file size.
 - Writes through a staging file and atomic `.part` rename.
-- Keeps SHA-256 state for duplicate detection.
-- Automatically redelivers a previously completed email when its local input file was deleted and the email is unread again; normal duplicates remain blocked.
+- Stores SHA-256 on each email job for audit/integrity.
+- Treats each email attachment as a unique job using `Message-ID + MIME attachment part ID`; identical workbooks from different emails are processed separately.
+- Re-reading the same email attachment after a crash is blocked; a previously completed attachment can be redelivered only when its local input file was deleted.
 - Moves invalid files to `state/email/fail/` with a reason file.
 - Marks a message read only after its attachments are handled.
 - Keeps failed-download messages unread for retry.
 - Stores mailbox and SMTP passwords outside the repository using .NET user secrets.
-- Records accepted email jobs in `state/email-jobs.json`.
+- Records accepted email jobs in `state/email-jobs.json`, including attachment identity, SHA-256, recipient, and reply-thread metadata.
 - Attaches the generated result workbook and replies in the original email thread after successful processing.
 - Uses SMTP retry state; a job is marked sent only after SMTP succeeds.
 
@@ -111,11 +112,12 @@ dotnet run -- --automation
 
 Each cycle:
 
-1. Reads unread `.xlsx` attachments from the configured mailbox folder.
-2. Places accepted files atomically in `input/`.
-3. Processes `pending/` first, then new `input/` files with DigiKey, Mouser, and Element14.
-4. Sends the completed workbook as a reply in the original email thread.
-5. Waits `EmailReceiver:PollIntervalSeconds`, then repeats.
+1. Searches the configured mailbox for unread messages from `SenderAllowlist` only.
+2. Reads `.xlsx` attachments from those messages, then marks successful messages read.
+3. Places accepted files atomically in `input/`.
+4. Processes `pending/` first, then new `input/` files with DigiKey, Mouser, and Element14.
+5. Sends the completed workbook as a reply in the original email thread.
+6. Enters IMAP IDLE and wakes immediately on mailbox changes; refreshes the IDLE session every `EmailReceiver:IdleRefreshSeconds`.
 
 Use `Ctrl+C` for a graceful stop. Incomplete or quota-limited work remains in `pending/`; no partial lowest-price workbook is emailed. Transient mailbox, API, or SMTP failures are logged and retried in the next cycle.
 

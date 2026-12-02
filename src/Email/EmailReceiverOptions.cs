@@ -8,9 +8,11 @@ public sealed class EmailReceiverOptions
     public bool UseTls { get; set; } = true;
     public string Username { get; set; } = "";
     public string? Password { get; set; }
-    public string Folder { get; set; } = "OMP Pricing";
+    public string Folder { get; set; } = "INBOX";
     public int MaxFileSizeMb { get; set; } = 20;
-    public int PollIntervalSeconds { get; set; } = 60;
+    public int PollIntervalSeconds { get; set; } = 0;
+    public int IdleRefreshSeconds { get; set; } = 1500;
+    public int MailboxTimeoutSeconds { get; set; } = 120;
     public List<string> SenderAllowlist { get; set; } = [];
     public string InputPath { get; set; } = "input";
     public string StagingPath { get; set; } = "state/email/staging";
@@ -43,6 +45,6 @@ public sealed class EmailReceiverOptions
         if (string.IsNullOrWhiteSpace(Password)) throw new InvalidOperationException("EmailReceiver password is missing. Set EmailReceiver:Password as a user secret.");
         if (string.IsNullOrWhiteSpace(Folder)) throw new InvalidOperationException("EmailReceiver Folder is required.");
         if (SenderAllowlist.Count == 0) throw new InvalidOperationException("EmailReceiver SenderAllowlist must contain at least one sender.");
-        if (MaxFileSizeMb <= 0 || PollIntervalSeconds <= 0) throw new InvalidOperationException("EmailReceiver size and polling settings must be positive.");
+        if (MaxFileSizeMb <= 0 || PollIntervalSeconds < 0 || IdleRefreshSeconds <= 0 || MailboxTimeoutSeconds <= 0) throw new InvalidOperationException("EmailReceiver size, idle refresh, and mailbox timeout settings must be positive; PollIntervalSeconds may be zero when IMAP IDLE is enabled.");
     }
 }

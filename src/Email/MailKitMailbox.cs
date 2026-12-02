@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
@@ -14,24 +15,58 @@ public sealed class MailKitMailbox : IAsyncDisposable
     private readonly EmailReceiverOptions _options;
     private readonly ImapClient _client = new();
     private readonly Dictionary<(string Uid, string PartId), BodyPart> _parts = [];
+    private readonly Action<string> _log;
     private IMailFolder? _folder;
 
-    public MailKitMailbox(EmailReceiverOptions options) => _options = options;
+    public bool IsConnected => _client.IsConnected;
+
+    public MailKitMailbox(EmailReceiverOptions options, Action<string>? log = null)
+    {
+        _options = options;
+        _log = log ?? Console.WriteLine;
+    }
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
+        var timer = Stopwatch.StartNew();
         await _client.ConnectAsync(_options.Host, _options.Port, SecureSocketOptions.SslOnConnect, cancellationToken);
+        _log($"IMAP Connect: {timer.Elapsed.TotalSeconds:F1}s");
+
+        timer.Restart();
         await _client.AuthenticateAsync(_options.Username, _options.Password!, cancellationToken);
+        _log($"IMAP Authenticate: {timer.Elapsed.TotalSeconds:F1}s");
+
+        timer.Restart();
         var folder = await ResolveFolderAsync(cancellationToken);
+        _log($"IMAP Resolve folder: {timer.Elapsed.TotalSeconds:F1}s");
         _folder = folder;
+
+        timer.Restart();
         await folder.OpenAsync(FolderAccess.ReadWrite, cancellationToken);
+        _log($"IMAP Open folder: {timer.Elapsed.TotalSeconds:F1}s");
     }
 
-    public async Task<IReadOnlyList<MailboxMessage>> GetUnreadAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<MailboxMessage>> GetMessagesAsync(IReadOnlyCollection<string> allowedSenders, CancellationToken cancellationToken)
     {
         var folder = RequireFolder();
-        var ids = await folder.SearchAsync(SearchQuery.NotSeen, cancellationToken);
+        var senderQueries = allowedSenders
+            .Where(sender => !string.IsNullOrWhiteSpace(sender))
+            .Select(sender => SearchQuery.FromContains(sender.Trim()))
+            .ToArray();
+        SearchQuery senderQuery = senderQueries.Length == 0 ? SearchQuery.NotSeen : senderQueries[0];
+        for (var index = 1; index < senderQueries.Length; index++)
+            senderQuery = SearchQuery.Or(senderQuery, senderQueries[index]);
+        var query = senderQueries.Length == 0
+            ? SearchQuery.NotSeen
+            : SearchQuery.And(SearchQuery.NotSeen, senderQuery);
+
+        var timer = Stopwatch.StartNew();
+        var ids = await folder.SearchAsync(query, cancellationToken);
+        _log($"IMAP Search unread sender: {timer.Elapsed.TotalSeconds:F1}s ({ids.Count} message IDs)");
+
+        timer.Restart();
         var summaries = await folder.FetchAsync(ids, MessageSummaryItems.Envelope | MessageSummaryItems.BodyStructure | MessageSummaryItems.Headers, cancellationToken);
+        _log($"IMAP Fetch metadata: {timer.Elapsed.TotalSeconds:F1}s ({summaries.Count} messages)");
         var messages = new List<MailboxMessage>();
         foreach (var summary in summaries)
         {
@@ -55,6 +90,32 @@ public sealed class MailKitMailbox : IAsyncDisposable
         return messages;
     }
 
+    public async Task WaitForMailboxChangeAsync(CancellationToken cancellationToken)
+    {
+        var folder = RequireFolder();
+        using var done = new CancellationTokenSource();
+        using var refresh = new CancellationTokenSource(TimeSpan.FromSeconds(_options.IdleRefreshSeconds));
+        using var registration = refresh.Token.Register(static state => ((CancellationTokenSource)state!).Cancel(), done);
+        EventHandler<EventArgs> changed = (_, _) => done.Cancel();
+        folder.CountChanged += changed;
+        folder.UnreadChanged += changed;
+        try
+        {
+            _log($"IMAP IDLE waiting; refresh every {_options.IdleRefreshSeconds}s...");
+            await _client.IdleAsync(done.Token, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Mailbox event or refresh timer ended IDLE normally.
+        }
+        finally
+        {
+            folder.CountChanged -= changed;
+            folder.UnreadChanged -= changed;
+            done.Cancel();
+        }
+    }
+
     public async Task DownloadAsync(MailboxMessage message, MailboxAttachment attachment, Stream destination, CancellationToken cancellationToken)
     {
         var folder = RequireFolder();
@@ -69,7 +130,10 @@ public sealed class MailKitMailbox : IAsyncDisposable
 
     public async Task DisconnectAsync(CancellationToken cancellationToken)
     {
-        if (_client.IsConnected) await _client.DisconnectAsync(true, cancellationToken);
+        if (!_client.IsConnected) return;
+        var timer = Stopwatch.StartNew();
+        await _client.DisconnectAsync(true, cancellationToken);
+        _log($"IMAP Disconnect: {timer.Elapsed.TotalSeconds:F1}s");
     }
 
     public ValueTask DisposeAsync() { _client.Dispose(); return ValueTask.CompletedTask; }
